@@ -58,11 +58,25 @@ export function check(root, write = false) {
     ordinary(dir);
     if (!existsSync(dir)) continue;
     for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-      if (entry.name !== 'SKILL.md' || !entry.isFile()) continue;
+      if (entry.name !== 'SKILL.md') continue;
       const file = join(entry.parentPath, entry.name);
-      const body = read(relative(root, file)).replaceAll('\r\n', '\n');
-      const front = body.match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? '';
-      for (const [, name] of front.matchAll(/^name:[ \t]*['"]?([^'"\s#]+)['"]?[ \t]*(?:#.*)?$/gm)) {
+      assert(!entry.isSymbolicLink() && entry.isFile(), 'Expected regular skill file at ' + file);
+      const body = read(relative(root, file))
+        .replaceAll('\r\n', '\n')
+        .replace(/^\uFEFF/, '');
+      const front = body.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/)?.[1] ?? '';
+      // Support plain and quoted top-level name keys and scalar skill identifiers.
+      // Refuse ambiguous declarations instead of silently missing a registration.
+      const keys = [...front.matchAll(/^(?:name|"name"|'name')[ \t]*:[ \t]*(.*)$/gm)];
+      assert(keys.length <= 1, 'Multiple name keys at ' + file);
+      if (!keys.length && [...owned].some((name) => front.includes(name)))
+        assert.fail('Unrecognized skill declaration at ' + file);
+      for (const [, value] of keys) {
+        const match = value.match(/^(["']?)([a-zA-Z0-9_.-]+)\1[ \t]*(?:#.*)?$/);
+        assert(match, 'Unsupported skill name at ' + file);
+        const name = match[2];
+        if (owned.has(relative(dir, entry.parentPath)))
+          assert.equal(name, relative(dir, entry.parentPath), 'Conflicting skill at ' + file);
         if (!owned.has(name)) continue;
         assert(
           client !== '.codex' &&

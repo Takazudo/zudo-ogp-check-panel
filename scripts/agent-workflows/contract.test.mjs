@@ -227,6 +227,24 @@ for (const client of ['.agents', '.claude', '.grok', '.codex']) {
   );
 }
 
+for (const variant of ['quoted key', 'linked SKILL.md', 'unsupported name']) {
+  test('reject duplicate via ' + variant + ' before regeneration', (t) => {
+    const root = temp(t);
+    for (const file of ['AGENTS.md', 'CLAUDE.md', '.agents', '.claude/skills', '.grok/skills'])
+      cpSync(file, join(root, file), { recursive: true });
+    const dir = join(root, '.codex/skills/second');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'SKILL.md');
+    const canonical = join(root, '.agents/skills/l-release/SKILL.md');
+    const original = read(canonical);
+    if (variant === 'linked SKILL.md') symlinkSync(canonical, file);
+    else if (variant === 'quoted key') writeFileSync(file, original.replace('name:', '"name":'));
+    else writeFileSync(file, '---\nname: >-\n  l-release\n---\n');
+    for (const write of [false, true]) assert.throws(() => check(root, write));
+    assert.equal(read(canonical), original);
+  });
+}
+
 function facts(names = ['zocp']) {
   const pair = { main: 'M', head: 'H', frozen: 'D', version: '1.0.0' };
   const approvedTargets = names.map((name) => ({ name, version: pair.version, channel: 'latest' }));
@@ -344,11 +362,13 @@ test('simultaneous create-only claims merge only the frozen commit', async (t) =
     return true;
   };
   const results = await Promise.all(
-    [state, { ...state, frozen: later }].map((s) => release.claimRound(s, createOnly)),
+    [state, ...Array.from({ length: 7 }, () => ({ ...state, frozen: later }))].map((s) =>
+      release.claimRound(s, createOnly),
+    ),
   );
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 8);
   assert.equal(claimed, main);
-  assert.deepEqual(results, [['merge', '--no-ff', '--no-edit', frozen], null]);
+  assert.deepEqual(results, [['merge', '--no-ff', '--no-edit', frozen], ...Array(7).fill(null)]);
   git(...results[0]);
   assert.equal(git('rev-parse', 'HEAD^2'), frozen);
   assert.equal(git('rev-parse', 'develop'), later);
