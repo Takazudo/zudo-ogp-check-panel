@@ -16,7 +16,9 @@ and transient failure. Unknown after re-query means park. Never move/delete a
 tag, republish, replay a successful target or assume a failed job wrote nothing.
 Stop for owner action on provenance mismatch, auth/2FA or channel mismatch.
 If npm succeeded and the workflow later failed, reconcile the failure with the
-owner before completing only missing GitHub metadata. For source errors rerun
+owner before completing only missing GitHub metadata. Keep run "failure" and
+record ownerReconciled true only with explicit documented owner agreement for
+that verified target, channel and accepted SHA. Never rerun this publish. For source errors rerun
 all tests and reviews on the release PR or a corrective PR after merge. Revert
 via reviewed PR if needed. Tagged fixes need a separately authorized new
 version. For sync failure retry sync alone, retaining concurrent develop work.

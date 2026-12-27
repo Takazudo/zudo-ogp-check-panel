@@ -202,56 +202,185 @@ test('real CI routes, npm boundary, docs and package policy', () => {
   assert.doesNotMatch(read('packages/zocp/README.md'), /\.agents|agent-workflows|docSources/);
 });
 
-test('fake writer coalesces rounds and resumes from remote facts', () => {
+import { execFileSync } from 'node:child_process';
+import * as release from './release.mjs';
+
+for (const client of ['.agents', '.claude', '.grok', '.codex']) {
+  test(
+    client + ' checks declared names before regeneration and preserves unrelated skills',
+    (t) => {
+      const root = temp(t);
+      for (const file of ['AGENTS.md', 'CLAUDE.md', '.agents', '.claude/skills', '.grok/skills'])
+        cpSync(file, join(root, file), { recursive: true });
+      const dir = join(root, client, 'skills/second');
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, 'SKILL.md');
+      writeFileSync(file, '---\nname: another-skill\n---\nname: l-release');
+      const before = snapshot(root);
+      check(root, true);
+      assert.deepEqual(snapshot(root), before);
+      cpSync('.agents/skills/l-release/SKILL.md', file);
+      assert.throws(() => check(root));
+      writeFileSync(file, '---\nname: "l-make-release" # duplicate\n---\n');
+      assert.throws(() => check(root, true));
+    },
+  );
+}
+
+function facts(names = ['zocp']) {
   const pair = { main: 'M', head: 'H', frozen: 'D', version: '1.0.0' };
-  const evidence = {
+  const approvedTargets = names.map((name) => ({ name, version: pair.version, channel: 'latest' }));
+  return {
     ...pair,
-    reviewed: true,
-    audited: true,
-    validated: true,
-    checks: { 'Build, test, typecheck': 'success' },
-  };
-  const f = {
-    ...pair,
-    claim: 'absent',
+    approvedTargets,
+    targets: approvedTargets.map((t) => ({ ...t, tag: 'absent', npm: 'absent', github: 'absent' })),
+    claim: 'D',
     base: 'main',
     kind: 'release',
     authorized: true,
     required: [],
-    evidence,
+    accepted: 'A',
+    evidence: {
+      ...pair,
+      reviewed: true,
+      audited: true,
+      validated: true,
+      checks: { 'Build, test, typecheck': 'success' },
+      accepted: 'A',
+      push: 'success',
+      treeMatches: true,
+    },
   };
+}
+const published = {
+  tag: 'A',
+  provenance: 'A',
+  npm: 'verified',
+  run: 'success',
+  channelVerified: true,
+};
+
+test('only approved names, channels and exact target sets can proceed', () => {
+  const f = facts();
+  for (const change of [{ name: 'other' }, { channel: 'next' }, { version: '1.0.1' }])
+    assert.equal(next({ ...f, targets: [{ ...f.targets[0], ...change }] }), 'hold');
+  assert.equal(next({ ...f, approvedTargets: undefined }), 'hold');
+  assert.equal(next({ ...facts(['zocp', 'second']), targets: f.targets }), 'hold');
+  assert.equal(next(facts(['zocp', 'zocp'])), 'hold');
+  f.approvedTargets[0].channel = f.targets[0].channel = 'next';
+  assert.equal(next(f), 'hold');
+  f.version =
+    f.evidence.version =
+    f.approvedTargets[0].version =
+    f.targets[0].version =
+      '1.0.0-next.1';
+  assert.equal(next(f), 'tag zocp');
+});
+
+test('unknown later targets block every write including claim, merge and metadata', () => {
+  const f = facts(['zocp', 'second']);
+  f.targets[1].npm = 'unknown';
+  assert.equal(next(f), 'hold');
+  Object.assign(f.targets[0], published);
+  assert.equal(next(f), 'hold');
+  f.targets[0] = facts().targets[0];
+  Object.assign(f, { accepted: undefined, claim: 'absent' });
+  assert.equal(next(f), 'hold');
+  assert.equal(next({ ...f, claim: 'D' }), 'hold');
+});
+
+test('explicit failed-run reconciliation permits only missing metadata for verified npm', () => {
+  const f = facts();
+  const t = Object.assign(f.targets[0], published, { run: 'failure' });
+  assert.equal(next(f), 'hold');
+  t.ownerReconciled = true;
+  assert.equal(next(f), 'create GitHub Release zocp');
+  assert.equal(t.run, 'failure');
+  for (const change of [
+    { run: 'unknown' },
+    { provenance: 'other' },
+    { channelVerified: false },
+    { tag: 'other' },
+    { npm: 'unknown' },
+  ])
+    assert.equal(next({ ...f, targets: [{ ...t, ...change }] }), 'hold');
+  t.github = 'verified';
+  assert.equal(next(f), 'sync');
+});
+
+test('simultaneous create-only claims merge only the frozen commit', async (t) => {
+  const cwd = temp(t);
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        ...args,
+      ],
+      { cwd, encoding: 'utf8' },
+    ).trim();
+  git('init', '-q', '-b', 'main');
+  git('commit', '--allow-empty', '-qm', 'main');
+  const main = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'develop');
+  git('commit', '--allow-empty', '-qm', 'included');
+  const frozen = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-qm', 'later');
+  const later = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'main');
+  const state = { ...facts(), claim: 'absent', accepted: undefined, main, frozen };
+  let claimed,
+    attempts = 0;
+  const createOnly = async (base) => {
+    attempts++;
+    await Promise.resolve();
+    if (claimed) return false;
+    claimed = base;
+    return true;
+  };
+  const results = await Promise.all(
+    [state, { ...state, frozen: later }].map((s) => release.claimRound(s, createOnly)),
+  );
+  assert.equal(attempts, 2);
+  assert.equal(claimed, main);
+  assert.deepEqual(results, [['merge', '--no-ff', '--no-edit', frozen], null]);
+  git(...results[0]);
+  assert.equal(git('rev-parse', 'HEAD^2'), frozen);
+  assert.equal(git('rev-parse', 'develop'), later);
+  assert(!git('rev-list', 'HEAD').includes(later));
+});
+
+test('fake writer checks freshness and resumes the interrupted second package', () => {
+  const f = facts(['a', 'b']);
   const writes = [];
   function writer(state) {
     const step = next(state);
-    if (step.startsWith('create exclusive')) state.claim = state.frozen;
     if (step.startsWith('tag ')) writes.push(step);
     return step;
   }
   for (const kind of ['feature', 'sync'])
     assert.equal(writer({ ...f, kind, base: 'develop' }), 'validation only');
-  assert.match(writer(f), /^create exclusive/);
   assert.equal(writer({ ...f, frozen: 'later' }), 'resume existing');
-  assert.equal(writer(f), 'merge');
+  assert.equal(writer({ ...f, accepted: undefined }), 'merge');
   for (const changed of [
     { head: 'bot' },
     { main: 'new' },
-    { evidence: { ...evidence, checks: { 'Build, test, typecheck': 'skipped' } } },
+    { evidence: { ...f.evidence, push: 'skipped' } },
+    { evidence: { ...f.evidence, checks: { 'Build, test, typecheck': 'skipped' } } },
   ])
     assert.equal(writer({ ...f, ...changed }), 'hold');
-  assert.equal(writer({ ...f, head: 'bot', evidence: { ...evidence, head: 'bot' } }), 'merge');
-  const a = { name: 'a', version: f.version, tag: 'absent', npm: 'absent', github: 'absent' };
-  const b = { ...a, name: 'b' };
-  Object.assign(f, { accepted: 'A', targets: [a, b], currentDevelop: 'later' });
-  assert.equal(writer(f), 'hold');
-  Object.assign(evidence, { accepted: 'A', push: 'success', treeMatches: true });
+  assert.equal(
+    writer({ ...f, accepted: undefined, head: 'bot', evidence: { ...f.evidence, head: 'bot' } }),
+    'merge',
+  );
+  const [a, b] = f.targets;
   assert.equal(writer(f), 'tag a');
-  Object.assign(a, {
-    tag: 'A',
-    provenance: 'A',
-    npm: 'verified',
-    run: 'success',
-    channelVerified: true,
-  });
+  Object.assign(a, published);
   assert.equal(writer(f), 'create GitHub Release a');
   a.github = 'verified';
   b.npm = 'unknown';
@@ -259,7 +388,7 @@ test('fake writer coalesces rounds and resumes from remote facts', () => {
   b.npm = 'absent';
   assert.equal(writer(structuredClone(f)), 'tag b');
   assert.deepEqual(writes, ['tag a', 'tag b']);
-  Object.assign(b, a, { name: 'b' });
+  Object.assign(b, published, { github: 'verified' });
   assert.equal(writer(f), 'sync');
   assert.equal(writer({ ...f, synced: true }), 'complete');
 });

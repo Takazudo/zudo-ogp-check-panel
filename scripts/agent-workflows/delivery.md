@@ -59,3 +59,20 @@ lists every additional live check. Include a target only for intended delivery.
 Set verified fields only after comparing remote records, never from proposed
 values. An existing tag with absent npm requires run reconciliation in
 l-release-recover, never another tag.
+
+Before any claim, merge or delivery supply approvedTargets from the confirmed
+proposal, independent of observed targets. For this repository the sole entry
+is {"name":"zocp","version":"<confirmed version>","channel":"latest"} with
+channel "next" instead for next, beta or rc prereleases. Include the same
+identity fields in each observed target. Use "absent" for tag, npm and github
+only upon confirmed absence, omitting run and provenance until they exist.
+Unknown or mismatched state anywhere blocks all writes. A create-only conflict
+must reload the winning round. The claimRound adapter accepts a create-only
+callback for release/zocp at M and returns git arguments using frozen D only
+for the winner. Run them on the claimed branch.
+
+For verified npm delivery followed by a failed workflow, preserve run "failure"
+and its URL. Only after documenting explicit owner reconciliation for this
+target and accepted SHA set ownerReconciled true. Verify tag and provenance at
+A, exact version and channel independently. Complete only missing GitHub
+metadata for this target, never retry the publish or relabel the run.

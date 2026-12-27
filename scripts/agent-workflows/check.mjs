@@ -51,6 +51,28 @@ export function check(root, write = false) {
         scope(join(dir, e.name));
   }
   scope('.');
+  // Inspect declarations independently of folder names before writing any wrapper.
+  const owned = new Set([...names, 'l-make-release']);
+  for (const client of ['.agents', '.claude', '.codex', '.grok']) {
+    const dir = join(root, client, 'skills');
+    ordinary(dir);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+      if (entry.name !== 'SKILL.md' || !entry.isFile()) continue;
+      const file = join(entry.parentPath, entry.name);
+      const body = read(relative(root, file)).replaceAll('\r\n', '\n');
+      const front = body.match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? '';
+      for (const [, name] of front.matchAll(/^name:[ \t]*['"]?([^'"\s#]+)['"]?[ \t]*(?:#.*)?$/gm)) {
+        if (!owned.has(name)) continue;
+        assert(
+          client !== '.codex' &&
+            (name !== 'l-make-release' || client === '.claude') &&
+            file === join(dir, name, 'SKILL.md'),
+          'Unexpected registration of ' + name + ' at ' + file,
+        );
+      }
+    }
+  }
   const guide = read('AGENTS.md');
   for (const name of names) {
     const source = '.agents/skills/' + name + '/SKILL.md';
