@@ -1,15 +1,14 @@
 name: CI
 
 on:
-  # Run on pushes to main so the release flow (l-make-release waits for CI on the
-  # bump commit) and the post-merge gate have a real CI run to watch — this repo
-  # has no deploy workflow, so CI itself is the only push-to-main check.
+  # l-release requires successful main push CI before tagging.
   push:
     branches:
       - main
   pull_request:
     branches:
       - main
+      - develop
       - 'base/zocp-standalone'
       - 'base/zocp-standalone-*'
 
@@ -41,6 +40,11 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Verify agent workflows
+        run: |
+          node scripts/agent-workflows/check.mjs
+          node --test scripts/agent-workflows/contract.test.mjs
 
       - name: Build
         run: pnpm build

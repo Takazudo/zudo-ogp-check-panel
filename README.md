@@ -26,7 +26,7 @@ pnpm -F @takazudo/zudo-ogp-check-panel test:watch
 
 ## Release
 
-Releases are managed with the `/l-make-release` Claude Code skill, which handles version bumping, changelog prepending, CI gating, package validation, tag pushing, and GitHub Release creation in a single guided flow.
+After cutover, target develop for ordinary changes. Use [l-release](.agents/skills/l-release/SKILL.md) (legacy Claude alias `/l-make-release`) for a confirmed release PR to main. Verify npm delivery and the GitHub Release against the accepted commit before syncing back to develop.
 
 The publish step is triggered automatically by `.github/workflows/release.yml` when a `v*` tag is pushed — there is no manual `npm publish`. The version source-of-truth is `packages/zocp/package.json`.
 
